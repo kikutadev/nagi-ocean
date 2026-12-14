@@ -525,14 +525,14 @@ fn shadowWind(p:vec2i)->f32{
  let m=vec2f(p)*.28125-215.859375;
  let edge=1.-sm(122.,180.,max(abs(m.x),abs(m.y)));
  if(edge<=0.){return 0.;}
- // The Stockham transform has positive spatial phase: +omega t
- // travels against k, so +k is upwind. Broad shoulders shelter more
- // of the fan than a single, thin needle. High ground recovers over
- // a longer fetch. No directional patch is painted around a camera.
+ // The stronger spectral lobe is exp(i(k.x - omega*t)), so +k is
+ // downwind. Trace *against* that lobe to find the land that actually
+ // shelters each surface point. Broad shoulders shield more of the
+ // fan than a thin needle; higher terrain needs a longer fetch.
  var shadow=0.;
  for(var i=-4;i<=4;i++){
   let offset=.135*f32(i);
-  let direction=normalize(vec2f(.462,-.8869)+offset*vec2f(.8869,.462));
+  let direction=normalize(vec2f(-.462,.8869)+offset*vec2f(.8869,.462));
   var lee=0.;
   var range=3.;
   for(var j=0;j<14;j++){
@@ -1054,9 +1054,15 @@ fn entrain(@builtin(global_invocation_id) id:vec3u){
  let nextGas=clamp(1.-(1.-old)*exp(-9.2*source*t),0.,1.);
  let gas=select(nextGas,source*.41,reset);
  let freshness=select(max(history.y*exp(-t*4.68),source),source,reset);
- let state=vec4f(gas,freshness,squeeze,0.);
+ // Carry the first age moment, not mean age. Conservative
+ // interpolation in a mixed cell must give a tenuous wisp less
+ // weight than fresh, dense foam. New gas starts at age zero;
+ // surviving old gas drains with the same factor as its moment.
+ let seconds=history.w/max(.00005,air)+t;
+ let ageMoment=select(min(seconds,6.)*old,0.,reset);
+ let state=vec4f(gas,freshness,squeeze,ageMoment);
  textureStore(next,p,state);
- textureStore(sheet,p,vec4f(gas,source,freshness,0.));
+ textureStore(sheet,p,vec4f(gas,source,freshness,ageMoment));
 }
 `});async function Ks(e,t,r,a,s){let i=e.createShaderModule({label:"Swash: hydrostatic wet/dry transport",code:Kd}),c=(await i.getCompilationInfo()).messages.filter(h=>h.type==="error");if(c.length)throw Error(c.map(h=>"shore "+h.lineNum+" "+h.message).join(`
 `));let[f,d]=await Promise.all(["transport","publish"].map(h=>e.createComputePipelineAsync({layout:"auto",compute:{module:i,entryPoint:h}}))),n=[0,1].map(()=>e.createBuffer({size:qa*Ca*48,usage:132})),p=e.createBuffer({size:16,usage:72}),l=[{binding:4,resource:a},{binding:5,resource:r}],o=n.map((h,g)=>e.createBindGroup({layout:f.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:p}},{binding:1,resource:{buffer:h}},{binding:2,resource:{buffer:n[1-g]}},{binding:3,resource:t},...l]})),m=n.map(h=>e.createBindGroup({layout:d.getBindGroupLayout(0),entries:[{binding:1,resource:{buffer:h}},...l,{binding:6,resource:s}]})),v=0,u=!0;function x(h,g,b,T,U){let S=h.beginComputePass({label:"Cove finite volume / advected foam",...U});if(!u&&b<=0){S.end();return}let F=u?1:Math.max(1,Math.ceil(b/.0095));e.queue.writeBuffer(p,0,new Float32Array([b/F,g,T,+u])),S.setPipeline(f);for(let z=0;z<F;z++)S.setBindGroup(0,o[v]),S.dispatchWorkgroups(qa/8,Ca/8),v=1-v;S.setPipeline(d),S.setBindGroup(0,m[v]),S.dispatchWorkgroups(qa/8,Ca/8),S.end(),u=!1}return{update:x,reset(){u=!0},get state(){return n[v]}}}var Xd,qa,Ca,$s,Xs,Kd,Co=Z(()=>{"use strict";Lo();Xd=.1875,qa=288,Ca=448,$s=`
@@ -3916,12 +3922,31 @@ fn scene(o:vec3f,d:vec3f,wet:bool,water:vec4f,primary:vec4f,rock:vec2f,offset:f3
  let air=slopeAt(q,2u,footprint)*fetch.y;
  var field=0.;
  if((air.x+air.z)>.018&&run.w<.998){
-  let sheet=q-vec2f(.12,-.22)*f.eye.w;
-  let film=noise2(sheet*vec2f(3.1,4.)+.32*s)-.5;
-  let grains=(noise2(sheet*15.15)-.5)*(1.-sm(.028,.090,footprint));
-  let scum=air.x*(.38+.52*air.z)+air.z*.13;
-  let cells=sm(.32,.63,.34+film*.64+grains*.44+scum*.28);
-  field=scum*mix(.56,.29+.59*cells,1.-sm(.07,.37,footprint));
+  // q is a *packed*, periodic FFT coordinate. Recover the nearest
+  // unwrapped material point before adding any non-periodic detail.
+  // Otherwise every 144 m boundary, including x=0, shears the foam.
+  let rest=q+round((p.xz-q)/144.)*144.;
+  let age=air.w/max(.0001,air.x);
+  let drain=sm(.08,1.56,age);
+  let axis=vec2f(.477,-.879);
+  let sheet=rest-axis*(.242*f.eye.w+(.31*f.params.x*f.params.x-.17)*min(1.68,age));
+  let uv=vec2f(dot(sheet,vec2f(.879,.477)),dot(sheet,axis));
+  // A crest first traps a white ribbon; gas survives the point of
+  // peak compression, stretching into holes along the crest tangent.
+  let scum=air.x*(.45+.47*air.z)+air.z*.135;
+  let resolved=1.-sm(.075,.33,footprint);
+  var opacity=.57;
+  if(resolved>.0){
+   let bend=vec2f(noise2(uv*1.21),noise2(uv.yx*1.66))-.5;
+   let mat=uv+vec2f(.122,.242)*bend;
+   let web=poreFilm(mat*vec2f(2.56,5.45),min(.3,.015+2.1*footprint),.76+.82*drain);
+   let mass=noise2(mat*vec2f(1.89,4.8));
+   let fleck=(noise2(mat*vec2f(9.7,14.4))-.5)*(1.-sm(.027,.084,footprint));
+   let wire=sm(.19,.72,mass+.46*fleck+.18*(air.z-.4));
+   let net=(.34+.59*wire)*(1.-(.38+.5*drain)*web.x)+(.11+.17*drain)*web.y;
+   opacity=mix(opacity,net,resolved);
+  }
+  field=scum*opacity;
  }
 
  let depthOnBank=max(0.,p.y-floorHeight(p.xz));
