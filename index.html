@@ -3872,7 +3872,7 @@ fn windNoise(p:vec3f)->f32{
 }
 fn bankLimits(layer:u32)->vec2f{
  let base=wx.wind.w;
- return array(vec2f(base-38.,base+4.),vec2f(base-2.,base+156.),vec2f(base+198.,base+235.))[layer];
+ return array(vec2f(base-38.,base+4.),vec2f(base-2.,base+179.),vec2f(base+198.,base+235.))[layer];
 }
 fn bankSegment(o:vec3f,d:vec3f,bounds:vec2f)->vec2f{
  // Don't divide across zero or chase the horizon into an infinite slab.
@@ -3923,6 +3923,26 @@ fn updraft(p:vec2f,z:f32,rain:f32,w:f32)->vec2f{
  }
  return vec2f(main,family);
 }
+fn stormTower(p:vec2f,height:f32,z:f32)->vec2f{
+ if(wx.wind.z<.135){return vec2f(0.);}
+ let flow=vec2f(wx.wind.y,-wx.wind.x);
+ let downwind=flow*max(0.,height-wx.wind.w)*.31;
+ let feed=rainfall(p-downwind,wx.activeCell,wx.wind);
+ let knot=sm(.27,.66,feed);
+ if(knot<.0006){return vec2f(0.);}
+ // The rain core feeds a thick upright column. At its stable upper
+ // boundary the rising parcel spreads downstream into an anvil.
+ // This cannot appear over an unrelated cloud or a dry evening.
+ let local=p-downwind-wx.activeCell.xy;
+ let tangent=dot(local,wx.wind.xy)/max(15.,wx.activeCell.z);
+ let along=dot(local,flow)/max(14.,wx.activeCell.w);
+ let lobe=.64+.23*cos(tangent*3.1+z*2.3)+.13*cos(6.1*along+z*1.07);
+ let cap=clamp(.57+.41*knot+.077*lobe,0.,1.);
+ let body=knot*sm(.033,.14,z)*(1.-sm(cap-.14,cap,z))*lobe;
+ let spreading=rainfall(p-downwind-flow*(34.+38.*knot),wx.activeCell,wx.wind);
+ let anvil=sm(.27,.69,spreading)*sm(.46,.73,z)*(1.-sm(.86,.995,z));
+ return vec2f(clamp(body+anvil*.65,0.,1.),knot);
+}
 fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let z=(point.y-range.x)/(range.y-range.x);
  if(z<=0.||z>=1.){return 0.;}
@@ -3941,17 +3961,20 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let rain=rainfall(p,wx.activeCell,wx.wind);
  if(layer==0u){
   if(rain<.105){return 0.;}
-  let q=vec3f((p+motion*.71)*.011,z*1.3);
+  let q=vec3f((p+motion*.71)*.017,z*1.8);
   let crust=windNoise(q+vec3f(31.,14.,3.));
-  let curl=windNoise(rollCloud(q)*2.42+13.);
-  let puff=sm(.29,.63,crust+.33*(rain-.45)+.16*(curl-.5));
-  let base=sm(.14,.42,z+.23*(curl-.5));
-  return puff*base*(1.-sm(.65,.97,z))*sm(.10,.57,rain)*.87;
+  let curl=windNoise(rollCloud(q)*2.44+13.);
+  let fluff=windNoise(rollCloud(q.yzx)*5.67-9.);
+  let puff=sm(.30,.69,crust+.28*(rain-.45)+.24*(curl-.5)+.089*(fluff-.5));
+  let base=sm(.20,.46,z+.47*(curl-.5)+.18*(fluff-.5));
+  let scud=sm(.53,.76,crust*.42+fluff*.58)*sm(.035,.22,z)*(1.-sm(.27,.51,z));
+  return max(puff*base,scud*.52)*(1.-sm(.60,.97,z))*sm(.12,.58,rain)*.85;
  }
  let q=p+motion;
  let swirl=vec2f(windNoise(vec3f(q*.0091,37.1+z*.94)),windNoise(vec3f(q*.0069,42.7+z*.59)))-.5;
  let bank=updraft(q+swirl*53.,z,rain,wx.shift.w);
- if(bank.x<.004){return 0.;}
+ let tower=stormTower(p,point.y,z);
+ if(bank.x+tower.x<.004){return 0.;}
  let h=vec3f((q+swirl*24.+vec2f(-.23,.27)*z*116.)*.023,z*3.45);
  let warped=h+.27*(windNoise(h*1.31+vec3f(21.,9.,6.))-.5);
  let billow=windNoise(rollCloud(warped));
@@ -3960,7 +3983,9 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let volume=.59*billow+.28*cell2+.13*fray;
  let foot=sm(.043,.141,z+.106*(volume-.5));
  let core=sm(.483,.653,bank.x*.35+volume*.76+.053*fray);
- return bank.x*foot*core*(.73+.39*bank.y);
+ let trade=bank.x*foot*core*(.73+.39*bank.y);
+ let cells=tower.x*(.46+.81*sm(.345,.698,volume+.137*tower.y));
+ return max(trade,cells);
 }
 fn phaseHG(a:f32,g:f32)->f32{
  let norm=max(.022,1.+g*g-2.*g*a);
@@ -4017,7 +4042,7 @@ fn tradeBank(o:vec3f,d:vec3f)->vec4f{
    let scatter=exp(-optical)*(.185+.125*phaseHG(mu,.54))+
      .178*exp(-optical*.47)+.035*phaseHG(mu,.79)*exp(-optical*.67);
    let wetness=sm(.18,.76,rainfall(p.xz,wx.activeCell,wx.wind));
-   let core=select(.31,.94,layer==0u)*wetness;
+   let core=select(.53,.94,layer==0u)*wetness;
    let window=sm(.012,.69,exp(-optical)*max(0.,rho-near)*2.4);
    let oceanBounce=vec3f(.021,.041,.063)*(.8-.42*h)*(1.-.88*night);
    let inner=zenith*(.22+.27*h+.62*skylight)+oceanBounce;
@@ -4148,6 +4173,38 @@ fn horizonRadiance(d:vec3f)->vec3f{
  let h=normalize(vec3f(d.x,.001,d.z));
  return clearSky(h);
 }
+fn crossingRain(c:vec3f,o:vec3f,d:vec3f,limit:f32)->vec3f{
+ if(wx.wind.z<.088||limit<3.0){return c;}
+ let wetAxis=wx.wind.xy;
+ let flow=vec2f(wetAxis.y,-wetAxis.x);
+ let relative=o.xz-wx.activeCell.xy;
+ let radius=max(vec2f(1.),wx.activeCell.zw);
+ let r=vec2f(dot(relative,wetAxis),dot(relative,flow))/radius;
+ let v=vec2f(dot(d.xz,wetAxis),dot(d.xz,flow))/radius;
+ let vv=max(.000000003,dot(v,v));
+ let p=dot(r,v);
+ let det=p*p-vv*(dot(r,r)-1.45);
+ if(det<=0.){return c;}
+ let roots=(vec2f(-p)+vec2f(-1.,1.)*sqrt(det))/vv;
+ var start=max(0.,roots.x);var leave=min(limit,roots.y);
+ let altitude=wx.wind.w-19.;
+ if(d.y>.0001){leave=min(leave,(altitude-o.y)/d.y);}
+ else if(d.y<-.0001){start=max(start,(altitude-o.y)/d.y);}
+ else if(o.y>altitude){return c;}
+ if(leave<=start){return c;}
+ let span=leave-start;
+ var tauRain=0.;
+ for(var k=0;k<4;k++){
+  let t=start+(f32(k)+.5)*span*.25;
+  let density=1.-sm(.485,1.145,length(r+v*t));
+  let sky=1.-sm(altitude-16.,altitude,o.y+d.y*t);
+  tauRain+=density*sky;
+ }
+ let opacity=1.-exp(-.00143*span*tauRain*wx.wind.z);
+ let silver=.77+.25*pow(max(0.,dot(d,f.sun.xyz)),4.);
+ let pastel=mix(vec3f(.163,.189,.259),vec3f(.197,.248,.321),f.params.y)*silver*(1.-.85*f.params.z);
+ return mix(c,pastel,opacity);
+}
 fn airHaze(c:vec3f,d:vec3f,t:f32)->vec3f{
  if(t<=.06){return c;}
  let h=horizonRadiance(d);
@@ -4171,7 +4228,7 @@ fn throughCloud(c:vec3f,o:vec3f,d:vec3f,t:f32)->vec3f{
  return lit;
 }
 fn airPath(c:vec3f,o:vec3f,d:vec3f,t:f32)->vec3f{
- return waterfall(throughCloud(airHaze(c,d,t),o,d,t),o,d,t);
+ return waterfall(throughCloud(crossingRain(airHaze(c,d,t),o,d,t),o,d,t),o,d,t);
 }
 fn distantWater(o:vec3f,d:vec3f)->vec3f{
  let span=abs(o.y)/max(.000001,-d.y);
@@ -4180,7 +4237,7 @@ fn distantWater(o:vec3f,d:vec3f)->vec3f{
  let water=mix(vec3f(.013,.077,.124),vec3f(.009,.16,.205),f.params.y)*(1.-.93*f.params.z)*(1.-.49*wx.previousWind.w);
  let mirror=mix(water,horizon,.15+.65*fr);
  let visibility=exp(-span*(.00071+2.1/max(125.,wx.shift.z)-.00175));
- let lit=throughCloud(mix(horizon,mirror,visibility),o,d,span);
+ let lit=throughCloud(crossingRain(mix(horizon,mirror,visibility),o,d,span),o,d,span);
  return mix(lit,sky(d),sm(5100.,6850.,span));
 }
 fn fresnel(ci:f32,ct:f32,eta:f32)->f32{
