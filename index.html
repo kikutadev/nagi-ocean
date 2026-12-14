@@ -3966,9 +3966,14 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
   let curl=windNoise(rollCloud(q)*2.44+13.);
   let fluff=windNoise(rollCloud(q.yzx)*5.67-9.);
   let puff=sm(.30,.69,crust+.28*(rain-.45)+.24*(curl-.5)+.089*(fluff-.5));
-  let base=sm(.20,.46,z+.47*(curl-.5)+.18*(fluff-.5));
+  // Different height offsets on the underside expose actual slots
+  // in the volume. Shape stays fixed to the moving front.
+  let fold=windNoise(rollCloud(q.zxy)*3.7+vec3f(15.,-8.,23.));
+  let rag=detail*sm(.41,.84,abs(fluff-.54)*2.);
+  let ragHeight=.28*rag+(.38+.24*detail)*(fold-.49);
+  let base=sm(.22,.40,z+.49*(curl-.5)+ragHeight);
   let scud=sm(.53,.76,crust*.42+fluff*.58)*sm(.035,.22,z)*(1.-sm(.27,.51,z));
-  return max(puff*base,scud*.52)*(1.-sm(.60,.97,z))*sm(.12,.58,rain)*.85;
+  return max(puff*base,scud*.64)*(1.-sm(.60,.97,z))*sm(.12,.58,rain)*.85;
  }
  let q=p+motion;
  let swirl=vec2f(windNoise(vec3f(q*.0091,37.1+z*.94)),windNoise(vec3f(q*.0069,42.7+z*.59)))-.5;
@@ -3984,7 +3989,9 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let foot=sm(.043,.141,z+.106*(volume-.5));
  let core=sm(.483,.653,bank.x*.35+volume*.76+.053*fray);
  let trade=bank.x*foot*core*(.73+.39*bank.y);
- let cells=tower.x*(.46+.81*sm(.345,.698,volume+.137*tower.y));
+ let sheet=sm(.20,.57,volume+.16*tower.y);
+ let erode=1.-detail*.70*sm(.34,.78,fray)*sm(.17,.57,1.-tower.x);
+ let cells=tower.x*(.17+1.16*sheet)*erode;
  return max(trade,cells);
 }
 fn phaseHG(a:f32,g:f32)->f32{
