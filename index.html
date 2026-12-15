@@ -4003,18 +4003,9 @@ fn stormTower(p:vec2f,height:f32,z:f32)->vec2f{
  let local=p-downwind-wx.activeCell.xy;
  let tangent=dot(local,wx.wind.xy)/max(15.,wx.activeCell.z);
  let along=dot(local,flow)/max(14.,wx.activeCell.w);
- // Rising cells enclose a dry downdraft slanting between them.
- // An opening is lower-density along the whole path, not merely
- // a light patch in one direction-map texel.
- let shear=tangent+z*.31-.13*sin(along*3.);
- let a=length(vec2f((shear-.23)*2.35,(along+.10-.14*z)*1.44));
- let b=length(vec2f((shear+.42)*2.84,(along-.18+.22*z)*1.62));
- let ember=max(sm(1.22,.28,a),.83*sm(1.16,.24,b));
- let vent=sm(.193,.052,abs(shear+.10+.17*sin(along*2.3+z*1.4)))
-   *sm(-.57,-.20,along)*(1.-sm(.43,.67,along))*sm(.20,.83,1.-z);
- let lobe=(.35+.65*ember)*(1.-.89*vent);
+ let lobe=.64+.23*cos(tangent*3.1+z*2.3)+.13*cos(6.1*along+z*1.07);
  let cap=clamp(.57+.41*knot+.077*lobe,0.,1.);
- let body=knot*sm(.008,.102,z)*(1.-sm(cap-.19,cap,z))*lobe;
+ let body=knot*sm(.033,.14,z)*(1.-sm(cap-.14,cap,z))*lobe;
  let spreading=rainfall(p-downwind-flow*(34.+38.*knot),wx.activeCell,wx.wind);
  let anvil=sm(.27,.69,spreading)*sm(.46,.73,z)*(1.-sm(.86,.995,z));
  return vec2f(clamp(body+anvil*.65,0.,1.),knot);
@@ -4077,7 +4068,7 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let fold=windNoise(rollCloud(warped.zyx)*2.1+31.);
  let sheet=sm(.26,.64,.66*volume+.34*fold+.19*tower.y);
  let erode=1.-detail*.70*sm(.34,.78,fray)*sm(.17,.57,1.-tower.x);
- let cells=tower.x*(.15+1.52*sheet)*erode;
+ let cells=tower.x*(.17+1.16*sheet)*erode;
  return max(max(trade,offshoot*.62),cells);
 }
 fn phaseHG(a:f32,g:f32)->f32{
@@ -4140,23 +4131,7 @@ fn tradeBank(o:vec3f,d:vec3f)->vec4f{
    let oceanBounce=vec3f(.021,.041,.063)*(.8-.42*h)*(1.-.88*night);
    let inner=zenith*(.22+.27*h+.62*skylight)+oceanBounce;
    let silver=solarColor*(scatter+max(0.,rho-near)*.27);
-   let plain=inner*mix(vec3f(1.),vec3f(.32,.42,.54),core)+silver*(1.-core*(.86-.40*window));
-   var lit=plain;
-   let wet=sqrt(wetness)*sm(.13,.41,wx.wind.z);
-   if(wet>.002&&layer<2u){
-    // Weather column shelters the underside independently of the
-    // grazing sun. One vertical lobe plus the existing incident beam
-    // retain distinct silver openings even under a dark thick core.
-    let cover=moisture(p+vec3f(0.,19.+12.*(1.-h),0.),layer,range,.22);
-    let opacityAbove=sigma*(10.*rho+36.*cover+19.*middle);
-    let daylight=exp(-opacityAbove*1.54);
-    let ambient=zenith*(.045+.26*daylight+.12*h)+oceanBounce*(.06+.19*daylight);
-    let phase=exp(-optical*.72)*(.37+.125*phaseHG(mu,.57));
-    let cuff=max(0.,rho-near)*exp(-optical*.52)*.29;
-    let edgeClear=exp(-sigma*(24.*near+32.*cover));
-    let bent=solarColor*(phase+cuff)*(.12+.49*daylight*edgeClear);
-    lit=mix(plain,ambient+bent,wet*.97);
-   }
+   let lit=inner*mix(vec3f(1.),vec3f(.32,.42,.54),core)+silver*(1.-core*(.86-.40*window));
    let alpha=1.-exp(-step*sigma*rho);
    let air=exp(-t*(.00024+.00031*wx.previousWind.w));
    opacity+=trans*alpha*air;
