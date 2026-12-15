@@ -646,6 +646,13 @@ void main(){
   // reflection schedule independent of this direct alignment fix.
   let focus=select(0.,sm(.20,.51,wx.wind.z)*sm(46.,90.,o.y)*sm(740.,1810.,size),layer==1u);
   let knee=min(1.,875./size);
+  var core=vec2f(0.);
+  var place=0.;
+  if(focus>0.){
+   let window=frontRay(o,d,span);
+   core=clamp((window-vec2f(span.x))/size,vec2f(0.),vec2f(1.));
+   place=sm(45.,110.,(core.y-core.x)*size)*sm(.31,.57,wx.wind.z)*.86;
+  }
   for(var n=0.;n<samples;n+=1.){
    let a=n*stride;
    let b=(n+1.)*stride;
@@ -656,8 +663,36 @@ void main(){
     let tb=select(knee*b*b/.64,knee+(1.-knee)*((b-.8)/.2),b>.8);
     old=mix(old,ta,focus);
     end=mix(end,tb,focus);
+    if(place>0.){
+      old=mix(old,footprintSample(a,core.x,core.y),place);
+      end=mix(end,footprintSample(b,core.x,core.y),place);
+    }
    }
-`)}var Zr,ei=Q(()=>{"use strict";Zr=`
+`).replace("fn tradeBank(",`
+fn frontRay(o:vec3f,d:vec3f,span:vec2f)->vec2f {
+ let tangent=wx.wind.xy;
+ let along=vec2f(tangent.y,-tangent.x);
+ let radii=max(vec2f(15.),wx.activeCell.zw)*vec2f(1.41,1.72);
+ let shifted=o.xz-wx.activeCell.xy-along*(max(0.,o.y-wx.wind.w)*.31+17.);
+ let p=vec2f(dot(shifted,tangent),dot(shifted,along))/radii;
+ let dz=d.xz-along*d.y*.31;
+ let v=vec2f(dot(dz,tangent),dot(dz,along))/radii;
+ let a=dot(v,v);
+ if(a<.0000001){return vec2f(0.);}
+ let b=dot(v,p);let c=dot(p,p)-1.;let delta=b*b-a*c;
+ if(delta<=0.){return vec2f(0.);}
+ let h=sqrt(delta);
+ return clamp(vec2f(-b-h,-b+h)/a,vec2f(span.x),vec2f(span.y));
+}
+fn footprintSample(u:f32,near:f32,far:f32)->f32{
+ let before=min(.25,near*2.7);
+ let after=min(.18,(1.-far)*.7);
+ if(u<before){return near*(u/max(.00001,before));}
+ if(u>1.-after){return mix(far,1.,(u-1.+after)/max(.00001,after));}
+ let w=clamp((u-before)/max(.00001,1.-before-after),0.,1.);
+ return mix(near,far,w);
+}
+fn tradeBank(`)}var Zr,ei=Q(()=>{"use strict";Zr=`
 fn windNoise(p:vec3f)->f32{
  let cell=floor(p);let t=fract(p);let a=t*t*(3.-2.*t);
  let uv=(cell.xy+cell.z*vec2f(37.,17.)+a.xy+.5)/256.;
