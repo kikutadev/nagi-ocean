@@ -1064,7 +1064,7 @@ fn sunTransmittance(p:vec3f)->f32{
 @group(0) @binding(84) var upperBeam:texture_2d<f32>;
 @group(0) @binding(85) var upperBeamOut:texture_storage_2d<rgba16float,write>;
 fn overheadLight(p:vec3f,sun:vec3f)->vec4f{return vec4f(0.,0.,0.,1.);}
-fn overheadTransmission(p:vec3f,sun:vec3f)->f32{return overheadLight(p,sun).a;}
+
 struct CondensateLight{
  sun:vec3f,
  zenith:vec3f,
@@ -1073,6 +1073,7 @@ struct CondensateLight{
  frontPhase:f32,
  edgePhase:f32,
  returnPhase:f32,
+ along:f32,
 }
 fn condensateLight(direction:vec3f)->CondensateLight{
  let sun=f.sun.xyz;
@@ -1084,7 +1085,7 @@ fn condensateLight(direction:vec3f)->CondensateLight{
  let front=.171+.117*phaseHG(mu,.33);
  let edge=min(.78,.066*phaseHG(mu,.58)+.038*phaseHG(mu,.82));
  let back=.61+.19*phaseHG(mu,-.21)+.20*phaseHG(mu,.27);
- return CondensateLight(sun,zenith,irradiance,dome,front,edge,back);
+ return CondensateLight(sun,zenith,irradiance,dome,front,edge,back,mu);
 }
 fn farCloudShadow(p:vec3f,sun:vec3f,zenith:vec3f,detail:f32)->vec3f{
  var shadow=vec3f(0.);
@@ -1094,6 +1095,24 @@ fn farCloudShadow(p:vec3f,sun:vec3f,zenith:vec3f,detail:f32)->vec3f{
   shadow[k]=cloudDensity(p+offset,detail*reduction).x;
  }
  return shadow;
+}
+// The open skin and the enclosed interior do not scatter equally.
+// Use cross-sections through actual condensate so adjacent billows
+// have distinct internal light. The thin exposed face admits the
+// sun, but has little volume to redirect it back towards the eye.
+fn interiorSupport(p:vec3f,sun:vec3f,zenith:vec3f,shadow:vec3f,detail:f32)->f32{
+ if(activeSquall){return overheadLight(p,sun).a;}
+ let front=.81*shadow.x+.19*shadow.y;
+ let top=1.04*shadow.z;
+ // Both paired axes can only shrink when we sample their back.
+ // Below this bound the support is already exactly zero.
+ if(max(front,top)<=.035){return 0.;}
+ let back=cloudDensity(p-17.5*sun,detail*.71).x;
+ let bottom=cloudDensity(p-19.*zenith,detail*.63).x;
+ let sunAxis=min(front,back);
+ let vertical=min(top,bottom);
+ let support=.54*sqrt(max(0.,sunAxis*vertical))+.46*max(sunAxis,vertical);
+ return sm(.035,.52,support);
 }
 fn cloudVolumeOrigin()->vec3f{
  return vec3f(lightVolume.x-.5*lightVolume.z,wx.wind.w-96.,lightVolume.y-.5*lightVolume.z);
@@ -1109,10 +1128,11 @@ fn bakeCloudTransport(@builtin(global_invocation_id) p:vec3u){
  // Cache the width of the three indirect paths, not the surface
  // extinction. The thin sunward edge is still evaluated for each ray.
  let shade=farCloudShadow(pos,sun,zenith,.54);
- textureStore(lightVolumeOut,vec3i(p),vec4f(shade,overheadTransmission(pos,sun)));
+ textureStore(lightVolumeOut,vec3i(p),vec4f(shade,interiorSupport(pos,sun,zenith,shade,.54)));
 }
 fn unbakedCloudPaths(p:vec3f,detail:f32,light:CondensateLight)->vec4f{
- return vec4f(farCloudShadow(p,light.sun,light.zenith,detail),overheadTransmission(p,light.sun));
+ let shadow=farCloudShadow(p,light.sun,light.zenith,detail);
+ return vec4f(shadow,interiorSupport(p,light.sun,light.zenith,shadow,detail));
 }
 fn readCloudTransport(p:vec3f,detail:f32,light:CondensateLight)->vec4f{
  if(lightVolume.z<0.){return unbakedCloudPaths(p,detail,light);}
@@ -1159,7 +1179,7 @@ fn lightInsideCloud(p:vec3f,medium:vec2f,detail:f32,light:CondensateLight)->vec3
  // The upper deck's real shadow blocks the directed beam into this
  // bank. Light arriving from other parts of the dome still leaks
  // around it, so shadowed volumes keep depth instead of a black fill.
- let beam=clamp(paths.w,0.,1.);
+ let beam=select(1.,clamp(paths.w,0.,1.),activeSquall);
  let indirect=pow(max(.015,beam),.35);
  // The irradiance arriving at a partly covered point contains a tight
  // beam, a wider forward lobe from the upper condensate, and the
@@ -1182,7 +1202,16 @@ fn lightInsideCloud(p:vec3f,medium:vec2f,detail:f32,light:CondensateLight)->vec3
  let loose=sm(.018,.27,density)*(1.-sm(.40,.86,density));
  let bright=light.irradiance*.124*fair*loose*exp(-.39*tau-.37*localTau)
     *mix(.54,1.,skyView)*(.77+.23*light.returnPhase);
- return redistributed+dome*mix(.83,1.,indirect)+bright;
+ if(activeSquall){return redistributed+dome*mix(.83,1.,indirect)+bright;}
+ let interior=clamp(paths.w,0.,1.);
+ let arc=sm(-.1,.89,light.along);
+ let repeated=exp(-tau*mix(.63,.16,arc*mix(.49,1.,interior))-.46*localTau);
+ let glow=light.irradiance*(.12+.56*arc)*interior*repeated*sm(.035,.43,density);
+ // The inner contribution replaces part of the uniform fill, so
+ // dark cracks between separate lobes are not lifted together.
+ let diffuseInterior=diffuse*mix(.63,.88,interior);
+ let domeInterior=dome*(.88+.12*skyView);
+ return light.irradiance*(single+rim+diffuseInterior+multiple)+domeInterior+bright+glow;
 }
 `});var Oc,jc=N(()=>{"use strict";Oc=`
 // The wind carries high condensate well above the rainy updrafts.
@@ -1427,11 +1456,27 @@ fn thermalParcels(point:vec3f,cloudBase:f32,detail:f32)->f32{
   drive=max(drive,widest*select(1.,small,octave==1u));
  }
  if(drive<.005){return 0.;}
- let field=condensate(vec3f(q.x,risingHeight,q.y),detail);
+ let source=vec3f(q.x,risingHeight,q.y);
+ let field=condensate(source,detail);
  let shell=1.-sm(.35,.87,drive);
  let billows=drive*(.71+.66*field.x);
- let mixed=billows+shell*(.90*(field.x-.48)+.53*(field.y-.50)+.48*detail*(field.z-.51));
- return sm(.062,.61,mixed)*(.76+.24*field.x);
+ let base=billows+shell*(.90*(field.x-.48)+.53*(field.y-.50)+.48*detail*(field.z-.51));
+ // Unstable borders entrain dry air at a much smaller scale than
+ // the ascending dome. Erosion corrugates only the interface;
+ // the deep cores remain connected, even in reflection and shadow.
+ let exposed=sm(.02,.26,drive)*(1.-sm(.36,.70,drive));
+ let near=sm(.30,.78,detail);
+ var eroded=base;
+ if(exposed*near>.007){
+  let bend=domain-vec3f(.5);
+  let point=stormRoll(source*vec3f(2.6,2.37,2.74)+64.*bend)+vec3f(56.,-29.,41.);
+  let filaments=condensate(point,detail*.88);
+  let moist=.71*filaments.x+.29*filaments.y;
+  let drying=1.-sm(.28,.60,moist+.16*(field.z-.50));
+  let droplets=sm(.43,.67,.65*filaments.y+.35*filaments.z);
+  eroded+=exposed*near*(.33*sm(.46,.71,moist)+.18*droplets-.286*drying);
+ }
+ return sm(.062,.61,eroded)*(.76+.24*field.x);
 }
 fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32,cloudBase:f32)->f32{
  let altitude=(point.y-range.x)/(range.y-range.x);
@@ -1613,6 +1658,25 @@ fn fairIce(o:vec3f,d:vec3f)->vec4f{
  let clear=mix(haze,light,exp(-.000065*start));
  return vec4f(clear*optical,optical);
 }
+// Below a high cloud, only the part of the slanted ray that runs
+// through the low marine aerosol carries its haze. A cloud at the
+// same distance is visibly clearer above the marine layer.
+fn marineColumn(y0:f32,y1:f32)->f32{
+ let scale=.0105;
+ let a=max(0.,min(y0,y1));
+ let span=max(0.,max(y0,y1))-a;
+ let h=scale*span;
+ if(h<.005){return exp(-scale*a)*(1.-.5*h);}
+ return exp(-scale*a)*(1.-exp(-h))/h;
+}
+fn fairCloudAir(o:vec3f,p:vec3f,rayLength:f32)->vec3f{
+ let haze=marineColumn(o.y,p.y);
+ let humid=sm(.08,.45,wx.shift.w);
+ let evening=1.-f.params.y;
+ let moist=haze*(.00063+.00020*humid);
+ let molecular=vec3f(.000125,.000180,.000267)*(1.+.23*evening);
+ return exp(-rayLength*(vec3f(moist)+molecular));
+}
 struct SkyIntegration{light:vec4f,depth:vec4f}
 fn integrateBank(o:vec3f,d:vec3f,viewBudget:f32)->SkyIntegration{
  let lighting=condensateLight(d);
@@ -1708,12 +1772,14 @@ fn integrateBank(o:vec3f,d:vec3f,viewBudget:f32)->SkyIntegration{
   let air=exp(-t*(.00040+haze*(.00057+.00047*wx.previousWind.w)));
   let opacity=1.-exp(-step*sigma*rho);
   let removed=trans*opacity;
-  let contribution=removed*air;
+  var spectral=vec3f(air);
+  let fair=1.-sm(.09,.37,wx.wind.z);
+  if(fair>.001){spectral=mix(spectral,fairCloudAir(o,p,t),fair);}
+  let contribution=removed*dot(spectral,vec3f(.2126,.7152,.0722));
   alphaSum+=contribution;
-  // The air between the eye and a bank can wash out its colour, but
-  // does not make the bank transparent to the solar disc. Preserve
-  // actual extinction for the disc, the reflection and the moon.
-  color+=removed*mix(hazeLight,light,air);
+  // Air between this eye and the cloud washes out colour, not
+  // actual extinction of the sun or moon behind the condensate.
+  color+=removed*mix(hazeLight,light,spectral);
   let distance=t/5300.;
   moments+=contribution*vec2f(distance,distance*distance);
   if(contribution>.001){
