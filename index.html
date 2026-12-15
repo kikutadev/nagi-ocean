@@ -1103,7 +1103,7 @@ fn stormRoll(v:vec3f)->vec3f{
 }
 fn bankLimits(layer:u32)->vec2f{
  let base=wx.wind.w;
- return array(vec2f(base-43.,base+8.),vec2f(base-3.,base+189.),vec2f(base+204.,base+269.),vec2f(base-78.,base-38.))[layer];
+ return array(vec2f(base-43.,base+8.),vec2f(base-37.,base+219.),vec2f(base+204.,base+269.),vec2f(base-78.,base-38.))[layer];
 }
 fn bankSegment(o:vec3f,d:vec3f,bounds:vec2f)->vec2f{
  let dy=select(-1.,1.,d.y>=0.)*max(abs(d.y),.000018);
@@ -1148,11 +1148,12 @@ fn condensate(p:vec3f,footprint:f32)->vec3f{
  return vec3f(mix(coarse,surface,footprint),cut,wisp);
 }
 fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
- let z=(point.y-range.x)/(range.y-range.x);
- if(z<=0.||z>=1.){return 0.;}
+ let altitude=(point.y-range.x)/(range.y-range.x);
+ if(altitude<=0.||altitude>=1.){return 0.;}
  let drift=wx.shift.xy;
  let p=point.xz;
  if(layer==2u){
+  let z=altitude;
   let axial=vec2f(.916,.401);
   let flow=p+drift*1.73+vec2f(233.,-185.);
   let q=vec2f(dot(flow,axial),dot(flow,vec2f(-axial.y,axial.x)));
@@ -1167,6 +1168,7 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let drizzle=rainfall(sheared,wx.activeCell,wx.wind);
  let rain=sm(.18,.66,drizzle);
  if(layer==0u||layer==3u){
+  let z=altitude;
   if(rain<.006){return 0.;}
   let local=p+drift*select(.82,1.31,layer==3u);
   let parcel=windNoise(vec3f(local*.0096,35.6));
@@ -1185,16 +1187,27 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
   let soft=sm(.394,.637,roll.x+.133*(parcel-.50)+.12*(roll.z-.50)-detail*.21*(1.-veil)*roll.y);
   return thickness*veil*soft*rain*select(.97,1.39,layer==3u)*exposure;
  }
- let q=p+drift+wind*(z*z*57.);
+ let neutral=(point.y-wx.wind.w+3.)/192.;
+ let q=p+drift+wind*(neutral*neutral*57.);
  let humid=humidity(q,detail);
+ // Local pressure and rain loading bend the condensation surface.
+ // Neighbouring updrafts do not all start at the same world height,
+ // while the enclosing interval is only an integration bound.
+ let displacement=.22*(humid.y-.49)+.20*(humid.z-.51)-.096*rain*(.38+.62*humid.x);
+ let z=neutral-displacement;
  // Distinct tall columns have higher tops than the detached wake.
  // The top evolves with height, rather than extruding a 2-D mask.
- let height=.155+.79*humid.x*(.40+.60*humid.z);
- let wetTower=0.92*rain*sm(.02,.17,z)*(1.-sm(.55+.30*rain,.76+.24*rain,z));
+ // Broad humid air is capped; distinct strong cores grow higher and
+ // lean downwind. The anvil only spreads from those mature cores.
+ let lift=sm(.34,.70,.55*humid.y+.32*humid.z+.13*humid.x);
+ let height=.126+.71*humid.x*(.47+.53*lift);
+ let stormTop=.43+.34*lift+.12*rain;
+ let wetTower=rain*mix(.48,1.05,lift)*sm(.02,.17,z)*(1.-sm(stormTop-.17,stormTop+.13,z));
  var shelf=0.;
  if(activeSquall&&rain>.003){
   let leeward=rainfall(sheared-wind*(52.+79.*z),wx.activeCell,wx.wind);
-  shelf=sm(.18,.57,leeward)*sm(.45,.74,z)*(1.-sm(.77,.995,z))*.71;
+  let spread=sm(.125,.62,leeward)*sm(.19,.68,.53*humid.y+.47*humid.z);
+  shelf=spread*sm(.37,.66,z)*(1.-sm(.72,.995,z))*.88;
  }
  let plume=max(wetTower,shelf);
  if(humid.x+plume<.008){return 0.;}
@@ -1208,7 +1221,11 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let eroded=density-detail*.29*field.y*(1.-sm(.35,.82,density))+broken;
  let dry=vertical*sm(mix(.138,.215,detail),mix(.60,.535,detail),eroded);
  let porosity=sm(.35,.72,.74*field.x+.40*field.y+.18*(field.z-.50)-.16*(1.-rain));
- let bottom=sm(.077,.29,z+.19*(field.y-.50));
+ // Lower rolls evaporate upwind more rapidly than the rising core;
+ // separate deep curtains from the thin scud instead of one roof.
+ let tallBody=sm(.26,.58,lift+.11*(field.x-.5));
+ let foot=.145-.072*tallBody+.13*(field.y-.50);
+ let bottom=sm(foot-.06,foot+.14,z);
  let holes=1.-.82*sm(.13,.44,abs(field.x-.61)*2.8)*sm(.12,.63,rain);
  let tower=plume*bottom*(.061+1.54*porosity)*holes;
  return max(dry*(.76+.31*humid.x)*(1.-.62*rain),tower);
@@ -1217,8 +1234,10 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
 // named decks are sources of condensate, not separately blended images.
 fn cloudDensity(p:vec3f,detail:f32)->vec2f{
  let high=bankLimits(2u);
- if(p.y>=high.x){return vec2f(.61*moisture(p,2u,high,detail),0.);}
+ var ice=0.;
+ if(p.y>=high.x){ice=.61*moisture(p,2u,high,detail);}
  let main=bankLimits(1u);
+ if(p.y>=main.y){return vec2f(ice,0.);}
  var liquid=0.;
  if(p.y>=main.x&&p.y<main.y&&wx.shift.w>.003){liquid+=moisture(p,1u,main,detail);}
  if(wx.wind.z>.125){
@@ -1229,8 +1248,8 @@ fn cloudDensity(p:vec3f,detail:f32)->vec2f{
   let scud=bankLimits(3u);
   if(p.y>=scud.x&&p.y<scud.y){liquid+=.92*moisture(p,3u,scud,detail);}
  }
- let h=clamp((p.y-main.x)/(main.y-main.x),0.,1.);
- return vec2f(liquid,h*liquid);
+ let h=clamp((p.y-wx.wind.w+3.)/192.,0.,1.);
+ return vec2f(liquid+ice,h*liquid);
 }
 ${Uc}
 // Adjacent rays share a continuous phase. An incoherent per-texel
