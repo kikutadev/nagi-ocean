@@ -704,21 +704,40 @@ fn tradeBank(`).replace("fn bankLimits(layer:u32)->vec2f{",`fn bankLimits(layer:
  let q=vec3f(point.xz*.043+wiggle,point.y*.078);
  let edge=windNoise(rollCloud(q))-.5;
  let fray=windNoise(rollCloud(q.zyx)*2.6+7.)-.5;
- let curl=edge*.32+fray*.14;
+ let curl=edge*.47+fray*.22;
  let drift=.051*sin(wx.shift.x*.006);
  let a=length(vec3f((x-.16+drift+.28*curl)*7.2,(y+.52-.14*z)*12.9,(z-.43+curl)*3.2));
  let b=length(vec3f((x-.51+drift-.24*curl)*7.6,(y+.44+.13*z)*11.7,(z-.63+curl)*3.6));
  let c=length(vec3f((x-.70+drift+.20*curl)*8.6,(y+.47+.11*z)*13.2,(z-.50+curl)*4.2));
- let hull=max(sm(.99,.38,a),max(sm(.99,.44,b)*.92,sm(.97,.40,c)*.78));
+ // A side lobe and a density notch break the elliptical shoulder
+ // within the same advected cell; its tracked position does not change.
+ let rough=.30*edge+.23*fray;
+ let aR=a+rough+.19*sm(.32,.64,z)*sm(.37,.76,x);
+ let bR=b+rough*1.38-.12*sm(.25,.62,z)*sm(-.66,-.36,y);
+ let cR=c+rough*.89+.27*sm(.49,.84,z);
+ let spur=length(vec3f((x-.41+drift-.28*curl)*10.1,(y+.525+.17*z)*17.1,(z-.54+curl*.73)*4.1));
+ let fork=sm(.123,.029,abs(y+.48+.14*z+.052*edge))*sm(.48,.74,z);
+ let wing=max(sm(.98,.45,bR+.42*fork),.87*sm(1.01,.37,spur));
+ let fin=sm(.96,.44,cR+.21*sm(.20,.57,z)*sm(.44,.85,x));
+ let hull=max(sm(.98,.44,aR),max(.92*wing,.78*fin));
  let body=sm(.08,.28,z)*(1.-sm(.75,.96,z));
- return hull*body*sm(.20,.62,.53+edge*.66+fray*.25)*sm(.23,.57,wx.wind.z)*1.42;
+ return hull*body*sm(.22,.70,.54+edge*.82+fray*.36)*sm(.23,.57,wx.wind.z)*1.42;
 }
 fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  if(layer==3u){return lowScud(point);}`).replace(`for(var k=0u;k<3u;k++){
   let layer=select(2u-k,k,d.y>=0.);`,`for(var k=0u;k<4u;k++){
   let layer=select(select(2u-k,3u,k==3u),select(k-1u,3u,k==0u),d.y>=0.);
   if(layer==3u&&wx.wind.z<.23){continue;}`).replace("let span=bankSegment(o,d,range);",`var span=bankSegment(o,d,range);
-  if(layer==3u&&span.y>span.x){span=frontRay(o,d,span);}`).replace("let samples=select(25.,9.,layer==2u);","let samples=select(select(25.,9.,layer==2u),7.,layer==3u);").replace("let sigma=.049*array(1.37,1.,.61)[layer];","let sigma=.049*array(1.37,1.,.61,.92)[layer];").replace("if(wet>.002&&layer<2u){","if(wet>.002&&layer!=2u){").replace("select(.53,.94,layer==0u)","select(.53,.94,layer==0u||layer==3u)")}var Zr,ti=Q(()=>{"use strict";Zr=`
+  if(layer==3u&&span.y>span.x){span=frontRay(o,d,span);}`).replace("let samples=select(25.,9.,layer==2u);","let samples=select(select(25.,9.,layer==2u),7.,layer==3u);").replace("let sigma=.049*array(1.37,1.,.61)[layer];","let sigma=.049*array(1.37,1.,.61,.92)[layer];").replace("if(wet>.002&&layer<2u){","if(wet>.002&&layer!=2u){").replace("select(.53,.94,layer==0u)","select(.53,.94,layer==0u||layer==3u)").replace("lit=mix(plain,ambient+bent,wet*.97);",`if(layer==1u){
+    let coreDepth=sm(.27,.71,.44*rho+.37*middle+.19*column);
+    let shelter=coreDepth*(1.-.41*h)*(1.-.70*edgeClear);
+    let lifted=vec3f(.76,.83,.96);
+    let dark=ambient*mix(vec3f(1.),lifted,coreDepth)*(1.-.64*shelter);
+    let sunEdge=bent*(1.-.51*shelter);
+    lit=mix(plain,dark+sunEdge,wet*.97);
+   }else{
+    lit=mix(plain,ambient+bent,wet*.97);
+   }`)}var Zr,ti=Q(()=>{"use strict";Zr=`
 fn windNoise(p:vec3f)->f32{
  let cell=floor(p);let t=fract(p);let a=t*t*(3.-2.*t);
  let uv=(cell.xy+cell.z*vec2f(37.,17.)+a.xy+.5)/256.;
