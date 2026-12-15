@@ -8013,7 +8013,8 @@ uniform float wxDay,wxNight;
 vec3 wxRoll(vec3 p){
   return mat3(0.,-.8,-.6,.8,.36,-.48,.6,-.48,.64)*p;
 }
-vec4 wxTradeBank(vec3 d) {
+vec4 wxTradeBank(vec3 d,out float optical) {
+  optical=0.;
   float base=wxCeiling-20.,alt=max(cloudEye.y,0.);
   if(d.y<.026||alt>=base+46.||wxCloud<.001)return vec4(0);
   float entry=max(0.,(base-alt)/d.y),leave=min(2220.,(base+46.-alt)/d.y);
@@ -8062,7 +8063,9 @@ vec4 wxTradeBank(vec3 d) {
     trans*=1.-alpha;
     if(trans<.008)break;
   }
-  return sum*smoothstep(.026,.118,d.y);
+  float silhouette=smoothstep(.026,.118,d.y);
+  optical=(1.-trans)*silhouette;
+  return sum*silhouette;
 }
 `;var ml=`in vec2 uv;
 uniform vec2 wxMapOrigin;
@@ -10091,7 +10094,12 @@ vec3 environment(vec3 d,float lod){
   sky=wxSky(sky,d,camera,lod);
 #endif
   float angle=length(sun-d);
-  sky+=solar()*(1.-smoothstep(.015,.017,angle))*(1.-.97*night)*32.*skyTransmission(camera.xz);
+  float direct=1.;
+#ifdef WX_ENVIRONMENT_BANK
+  float through=1.-clamp(atlas.a,0.,1.);
+  direct=through*smoothstep(.12,.47,through);
+#endif
+  sky+=solar()*(1.-smoothstep(.015,.017,angle))*(1.-.97*night)*32.*skyTransmission(camera.xz)*direct;
   return sky;
 }
 // Mist contains no land silhouettes. Below the horizon it continues
@@ -10298,8 +10306,11 @@ void main(){
   if(y<.53)sky=coast(sky,a,y,d);
 #endif
 #ifdef WX_TRADE_BANK
-  vec4 cloud=wxTradeBank(d);
-  color=vec4(sky*(1.-cloud.a)+cloud.rgb,cloud.a);
+  float optical=0.;
+  vec4 cloud=wxTradeBank(d,optical);
+  // Optical depth blocks direct sunlight even where aerial perspective
+  // lowers the perceived contrast of the cloud's radiance.
+  color=vec4(sky*(1.-cloud.a)+cloud.rgb,optical);
 #else
   color=vec4(sky,1.);
 #endif
