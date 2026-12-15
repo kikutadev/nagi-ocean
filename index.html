@@ -3895,7 +3895,45 @@ fn cloudSeed(a:vec2i)->vec4f{
  k=k^(k>>16u);
  return vec4f(f32(k&255u),f32((k>>8u)&255u),f32((k>>16u)&255u),f32(k>>24u))/255.;
 }
-fn updraft(p:vec2f,z:f32,rain:f32,w:f32)->vec2f{
+fn updraft(p:vec2f,z:f32,rain:f32,w:f32)->vec3f{
+ let q=(vec2f(.932*p.x+.362*p.y,-.362*p.x+.932*p.y)+vec2f(-52.,29.)*z)/242.;
+ let cell=vec2i(floor(q-.5));
+ var main=0.;var family=0.;var split=0.;
+ for(var n=0u;n<4u;n++){
+  let g=cell+vec2i(i32(n&1u),i32(n>>1u));
+  let j=cloudSeed(g);
+  let fertile=smoothstep(.393,.68,j.w+.22*w+.41*rain);
+  if(fertile<.002){continue;}
+  let center=vec2f(g)+.5+.418*(j.xy-.5);
+  let r=q-center;
+  let a=.193+.375*j.z*j.z+.119*rain;
+  if(dot(r,r)>sq(a*1.46+.04)){continue;}
+  let height=.25+.70*j.y*j.y+.17*rain;
+  // Parcel family: a rising central body, a separate turning
+  // shoulder, and a thin downstream piece. These are actual shapes
+  // in the field, not screen-space opacity accents.
+  let h=z/max(.25,height);
+  let angle=j.x*tau;
+  let axis=vec2f(cos(angle),sin(angle));
+  let az=vec2f(dot(r,axis),dot(r,vec2f(-axis.y,axis.x)))/a;
+  let shear=(j.w-.47)*.43;
+  let u=vec2f(az.x-shear*h,az.y+.22*h*h);
+  let hull=length(vec3f(u.x*1.14,u.y*1.44,(h-.44)*1.50));
+  let cap=length(vec3f((u-vec2f(.29,.03))*vec2f(1.79,2.18),(h-.70)*3.3));
+  let lee=length(vec3f((u-vec2f(-.53,.28))*vec2f(2.10,2.28),(h-.41)*3.45));
+  let envelope=max(sm(1.06,.49,hull),max(.94*sm(1.0,.48,cap),.73*sm(1.0,.38,lee)));
+  let foot=sm(.022,.109,h);
+  let cutLength=(u.x-.91)-.27*(h-.55);
+  let twist=u.y+.18+.39*cutLength-.11*sin(4.2*cutLength+h*2.8+j.w);
+  let channel=vec3f(cutLength*1.45,twist*7.4,(h-.61+.37*cutLength)*6.1);
+  let ribbon=sm(1.04,.39,length(channel))*.75;
+  main=max(main,fertile*envelope*foot);
+  family=max(family,fertile*sm(.87,.2,hull)*foot);
+  split=max(split,fertile*ribbon);
+ }
+ return vec3f(main,family,split);
+}
+fn wetUpdraft(p:vec2f,z:f32,rain:f32,w:f32)->vec2f{
  let q=(vec2f(.932*p.x+.362*p.y,-.362*p.x+.932*p.y)+vec2f(-52.,29.)*z)/242.;
  let cell=vec2i(floor(q-.5));
  var main=0.;var family=0.;
@@ -3977,9 +4015,13 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  }
  let q=p+motion;
  let swirl=vec2f(windNoise(vec3f(q*.0091,37.1+z*.94)),windNoise(vec3f(q*.0069,42.7+z*.59)))-.5;
- let bank=updraft(q+swirl*53.,z,rain,wx.shift.w);
+ let origin=q+swirl*53.;
+ let storm=sm(.19,.47,wx.wind.z);
+ var bank=vec3f(0.);
+ if(storm<.998){bank=updraft(origin,z,rain,wx.shift.w);}
+ if(storm>.002){bank=mix(bank,vec3f(wetUpdraft(origin,z,rain,wx.shift.w),0.),storm);}
  let tower=stormTower(p,point.y,z);
- if(bank.x+tower.x<.004){return 0.;}
+ if(bank.x+bank.z+tower.x<.004){return 0.;}
  let h=vec3f((q+swirl*24.+vec2f(-.23,.27)*z*116.)*.023,z*3.45);
  let warped=h+.27*(windNoise(h*1.31+vec3f(21.,9.,6.))-.5);
  let billow=windNoise(rollCloud(warped));
@@ -3988,11 +4030,17 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let volume=.59*billow+.28*cell2+.13*fray;
  let foot=sm(.043,.141,z+.106*(volume-.5));
  let core=sm(.483,.653,bank.x*.35+volume*.76+.053*fray);
- let trade=bank.x*foot*core*(.73+.39*bank.y);
- let sheet=sm(.20,.57,volume+.16*tower.y);
+ let trade=bank.x*foot*core*(.79+.47*bank.y);
+ // The air gap between the rising body and peeled parcel survives
+ // path integration; billows only vary extinction within each hull.
+ let offshoot=bank.z*sm(.30,.60,billow*.62+cell2*.38)*(1.-.46*sm(.38,.70,bank.x));
+ // The sheltered path wraps around distinct rising pockets in the
+ // pre-existing front; soft, dark pocket walls avoid flat gray.
+ let fold=windNoise(rollCloud(warped.zyx)*2.1+31.);
+ let sheet=sm(.26,.64,.66*volume+.34*fold+.19*tower.y);
  let erode=1.-detail*.70*sm(.34,.78,fray)*sm(.17,.57,1.-tower.x);
  let cells=tower.x*(.17+1.16*sheet)*erode;
- return max(trade,cells);
+ return max(max(trade,offshoot*.62),cells);
 }
 fn phaseHG(a:f32,g:f32)->f32{
  let norm=max(.022,1.+g*g-2.*g*a);
