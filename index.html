@@ -1157,6 +1157,33 @@ fn condensate(p:vec3f,footprint:f32)->vec3f{
  let tile=textureSampleLevel(cloudNoise,cloudSampler,q+warp,log2(1.+4.4*(1.-footprint)));
  return vec3f(mix(tile.x,tile.y,footprint),mix(.5,tile.z,footprint),mix(.5,tile.w,sm(.43,.86,footprint)));
 }
+// Rising parcels prefer the wet convergent band, but do not fill it
+// uniformly: dry descent separates neighbouring lifted volumes.
+fn liftedParcels(p:vec2f,z:f32,field:vec3f,mechanical:f32)->f32{
+ let r=p-wx.activeCell.xy;
+ let axis=wx.wind.xy;
+ let across=vec2f(-axis.y,axis.x);
+ let uv=vec2f(dot(r,axis),dot(r,across))/max(vec2f(27.),wx.activeCell.zw);
+ let horizontal=uv+vec2f(-.17*z,.57*z*z);
+ let phase0=dot(wx.activeCell.xy,vec2f(.0083,-.0043));
+ let rad=vec2f(.226+.092*mechanical,.41+.13*mechanical);
+ let swirl=vec2f(field.x-.5,field.y-.5)*vec2f(.29,.58);
+ let erosion=.37*(.48-field.x)+.19*(.50-field.z);
+ let trunk=sm(.025,.13,z)*(.86+.27*mechanical);
+ let rising=sm(.08,.44,z);
+ var plume=0.;
+ for(var i=0u;i<3u;i++){
+  let index=f32(i);
+  let phase=phase0+index*2.3;
+  let centre=vec2f(-.68+index*.68,.30*foldedWave(phase));
+  let cap=.61+.14*foldedWave(phase*.87+1.57);
+  let r0=(horizontal-centre+swirl)*(1.1+.17*z)/rad;
+  let dome=max(0.,z-.35)/(cap-.30);
+  let shell=dot(r0,r0)+dome*dome+erosion;
+  plume=max(plume,1.-sm(.22,1.19,shell));
+ }
+ return plume*trunk*(1.03+.23*rising);
+}
 fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32,cloudBase:f32)->f32{
  let altitude=(point.y-range.x)/(range.y-range.x);
  if(altitude<=0.||altitude>=1.){return 0.;}
@@ -1246,7 +1273,18 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32,cloudBase:f32)->f32{
  let foot=.145-.072*tallBody+.13*(field.y-.50);
  let bottom=sm(foot-.06,foot+.14,z);
  let holes=1.-.82*sm(.13,.44,abs(field.x-.61)*2.8)*sm(.12,.63,rain);
- let tower=plume*bottom*(.061+1.54*porosity)*holes;
+ var tower=plume*bottom*(.061+1.54*porosity)*holes;
+ if(activeSquall&&rain>.076){
+  let drive=sm(.076,.38,rain)*sm(.26,.68,wx.wind.z);
+  let liftWet=sm(.076,.41,rain);
+  let branch=liftedParcels(p,z,field,lift)*liftWet;
+  let fray=.32+.90*sm(.30,.69,.69*field.y+.23*field.x+.18*field.z);
+  // Softly retain thinner updrafts around the wet core and the
+  // evaporating root when rising rolls become separate at the top.
+  let apron=1.-sm(.19,.56,z);
+  let wake=plume*apron*sm(.38,.72,field.x+.15*field.z);
+  tower=mix(tower,max(tower*(.38+.38*apron),branch*fray*.83)+wake*.24,drive);
+ }
  return max(dry*(.76+.31*humid.x)*(1.-.62*rain),tower);
 }
 // All water vapour shares the same ray and Beer-Lambert order. The
