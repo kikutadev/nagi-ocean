@@ -737,7 +737,15 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
     lit=mix(plain,dark+sunEdge,wet*.97);
    }else{
     lit=mix(plain,ambient+bent,wet*.97);
-   }`)}var Zr,ti=Q(()=>{"use strict";Zr=`
+   }`).replace("   let alpha=1.-exp(-step*sigma*rho);",`   if(wet>.002&&layer!=2u&&mu>.78){
+    let skin=sm(.065,.16,rho)*(1.-sm(.22,.47,rho));
+    let leaving=sm(.014,.19,rho-(.53*near+.47*middle));
+    let leak=exp(-sigma*(16.*near+24.*middle+19.*column));
+    let direction=sm(.78,.975,mu)*min(1.,.28+.18*phaseHG(mu,.63));
+    let locality=exp(-t*.0015);
+    lit+=solarColor*skin*leaving*leak*direction*wet*locality*.49;
+   }
+   let alpha=1.-exp(-step*sigma*rho);`)}var Zr,ti=Q(()=>{"use strict";Zr=`
 fn windNoise(p:vec3f)->f32{
  let cell=floor(p);let t=fract(p);let a=t*t*(3.-2.*t);
  let uv=(cell.xy+cell.z*vec2f(37.,17.)+a.xy+.5)/256.;
