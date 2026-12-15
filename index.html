@@ -738,16 +738,24 @@ fn nearGround(p:vec2f)->vec2f{
  let slab=sm(.18,.76,sill+.19*(rock-.42));
  let gullies=(1.-sm(.08,.53,sill))*(.23+.77*sm(.22,.75,detail));
  let m=field*shelfWet*edge*(1.-coastMix);
- let raised=slab*(2.1+4.23*chutes+1.02*sm(.41,.66,rock))-gullies*(.55+.82*chutes);
+ // Two winding reef gutters lead toward the deeper sound. They
+ // leave broad sandy beds and narrowed throats at outcrops.
+ let west=w+24.5-.18*z+3.9*sin(z*.071+.4)+2.1*sin(z*.137);
+ let east=w-31.3+.223*z-4.7*sin(z*.056+.7);
+ let width=1.48+.94*detail+.55*sin(z*.045+.9);
+ let forkWest=(1.-sm(width,width+2.9,abs(west)))*sm(3.,24.,z)*(1.-sm(99.,128.,z));
+ let forkEast=(1.-sm(width*.75,width+1.9,abs(east)))*sm(13.,33.,z)*(1.-sm(82.,111.,z));
+ let reefGutter=max(forkWest,forkEast*.83);
+ let raised=slab*(2.1+4.23*chutes+1.02*sm(.41,.66,rock))-gullies*(.55+.82*chutes)-reefGutter*(.76+1.59*slab);
  let bulk=strand+raised*m;
  // Resistant limestone beds shelf out and the softer intervals
  // erode into slots. Layer coordinates tilt through the whole reef.
  let beds=(bulk+p.x*.055+p.y*.038+1.76*(strata-.48))/2.83;
  let face=fract(beds);
  let fold=(sm(.13,.83,face)-face)*2.83;
- let ledge=sm(.35,.79,slab)*(.35+.65*chutes);
+ let ledge=sm(.35,.79,slab)*(.35+.65*chutes)*(1.-.85*reefGutter);
  let bottom=min(-1.24,bulk+.77*fold*m*ledge);
- let exposure=slab+.16*(detail-.47)+.11*sm(.22,.65,face)*ledge;
+ let exposure=slab-.57*reefGutter+.16*(detail-.47)+.11*sm(.22,.65,face)*ledge;
  let hard=mix(hardness,mix(.181,.881,smoothstep(.16,.78,exposure)),m*.83);
  return vec2f(quantizeToF16(select(strand,bottom,m>0.001&&strand< -1.24)),quantizeToF16(hard));
 }
@@ -2764,8 +2772,14 @@ fn cupProfile(t:f32)->vec2f{
   let dahlia=mix(apricot,vec3f(.94,.065,.469),smoothstep(.54,.82,hue));
   let amethyst=mix(vec3f(.181,.116,.862),vec3f(.874,.062,.509),smoothstep(.20,.66,hue));
   let violet=mix(amethyst,vec3f(1.18,.294,.061),smoothstep(.67,.83,hue));
-  let pigment=select(dahlia,violet,fan)*(.47+.62*gene);
-  let pearl=select(vec3f(1.20,.862,.582),mix(vec3f(.55,.82,1.19),vec3f(1.23,.522,.716),hue),fan);
+  // Rare blue-green fans contrast with the apricot branches. Keep
+  // the bases muted and reserve the iridescent band for living tips.
+  let turquoise=fan&&hue<.26;
+  let jade=mix(vec3f(.036,.45,.295),vec3f(.045,.694,.803),gene);
+  let fanPigment=select(violet,jade,turquoise);
+  let pigment=select(dahlia,fanPigment,fan)*(.47+.62*gene);
+  let fanPearl=select(mix(vec3f(.55,.82,1.19),vec3f(1.23,.522,.716),hue),vec3f(.46,1.25,1.12),turquoise);
+  let pearl=select(vec3f(1.20,.862,.582),fanPearl,fan);
   let bud=select(.12,.37,branch>1.);
   colour=mix(pigment,pearl,tip*(.65+.28*gene)+.21*bud);
   colour*=.27+.69*smoothstep(.06,.83,q)+.14*freckles*scale;
@@ -2775,7 +2789,7 @@ fn cupProfile(t:f32)->vec2f{
   // added to the surrounding blue water or every surface equally.
   let exposed=.29+.56*direct+.15*max(0.,dot(-back,light));
   let polypHalo=.09*tip+.122*scale*ridge;
-  let uvColor=select(vec3f(1.26,.43,.159),vec3f(.60,.44,1.12),fan);
+  let uvColor=select(vec3f(1.26,.43,.159),select(vec3f(.60,.44,1.12),vec3f(.167,1.08,.94),turquoise),fan);
   glow=(pigment*(.045+.25*max(0.,dot(-back,light)))+uvColor*polypHalo*exposed)*f.sun.w*(.63+.25*edge);
  }else if(k==2u||k==5u){
   let broad=k==5u;
@@ -2796,10 +2810,11 @@ fn cupProfile(t:f32)->vec2f{
   let pulse=t+.012*fold+.006*sin(tau*u*19.+wall);
   let mouth=1.-smoothstep(.009,.083,abs(pulse-.77));
   let septa=cos(23.*u*tau+.79*sin(11.*wall+3.*tau*u)+wall*2.);
-  let lip=mix(lacquer,vec3f(.813,.665,.87),.10+.36*mouth);
+  let pearl=mix(vec3f(1.10,.71,.37),vec3f(.51,.86,1.21),smoothstep(.23,.68,hue));
+  let lip=mix(lacquer,pearl,.10+.49*mouth);
   let flute=.64+.091*fold+.118*septa*fine;
   colour=lip*(flute+scale*(.23*ridge+.068*glaze-.224*centre))*(.26+.75*t)*(1.-.93*smoothstep(.80,.99,t));
-  glow=vec3f(.51,.43,.73)*mouth*(.35+.13*cos(.96*f.eye.w+tau*u+gene*41.)+.10*septa*fine);
+  glow=pearl*.64*mouth*(.35+.13*cos(.96*f.eye.w+tau*u+gene*41.)+.10*septa*fine);
   glow+=lip*(.14*scale*ridge);
  }
  let caustic=reefCaustic(v.pos,d);
@@ -2954,6 +2969,13 @@ fn phyllotaxis(j:u32,t:f32)->vec3f{
  let d1=(a2-a0)*.5;let d2=(a3-a1)*.5;
  return mix(a1,a2,x*x*(3.-2.*x))+x*(1.-x)*((1.-x)*d1-x*d2);
 }
+fn frondMomentum(j:u32,t:f32)->vec3f{
+ let slot=frondRows[j/16u].w;
+ let base=(slot*16u+j%16u)*bones;
+ let u=clamp(t,0.,1.)*f32(bones-1u);
+ let k=u32(floor(u));
+ return mix(oldFronds[base+k].velocity.xyz,oldFronds[base+min(bones-1u,k+1u)].velocity.xyz,fract(u));
+}
 fn frondSurface(uv:vec3f,a:Actor,j:u32,gene:vec3f,span:f32)->Vertex{
  let slot=frondRows[j/16u].w;
  let kind=frondRows[slot].z;
@@ -2971,7 +2993,13 @@ fn frondSurface(uv:vec3f,a:Actor,j:u32,gene:vec3f,span:f32)->Vertex{
  let normal=normalize(cross(sweep,tangent));
  var point=stem;
  var width=select(.032+.047*gene.y,.023+.026*gene.z,broad)*(.14+.86*pow(max(0.,sin(3.14159*t)),.56));
- var tangle=f.eye.w*(1.36+.87*gene.y)-at*3.1+gene.z*6.28+.61*s;
+ let tangle=f.eye.w*(1.13+.64*gene.y)-at*4.3+gene.z*6.28+.81*s;
+ // Bow and twist follow the local stem's motion, with distal delay.
+ // A stationary plant still has a rolled margin, not perpetual flutter.
+ let v=frondMomentum(j,at);
+ let lift=clamp(dot(v,normal)*1.8,-.43,.43);
+ let agitation=smoothstep(.018,.31,length(v));
+ let lag=.5+1.54*t;
  var n=normal;
  if(part==0u&&broad){
   // Tubular stipe under the blades.
@@ -2985,12 +3013,13 @@ fn frondSurface(uv:vec3f,a:Actor,j:u32,gene:vec3f,span:f32)->Vertex{
    let extent=fade*root.length*(.16+.17*gene.y)*select(.56,1.32,broad);
    let bow=normalize(tangent*.81+sweep*(.59*flip));
    let anchor=unit(tangent-sweep*(.29*flip));
-   let bladeTwist=.21*sin(tangle-2.3*t)+.079*sin(tangle*1.8-4.2*t);
+   let curl=(.11+.17*gene.z)*flip;
+   let bladeTwist=curl-lift*(.38+.57*t)+agitation*(.13*sin(tangle-lag)+.048*sin(tangle*1.73-lag*1.46));
    point+=extent*t*(mix(bow,anchor,t*.82)+normal*bladeTwist*t);
    width*=fade*select(.78,2.47,broad)*pow(max(0.,sin(3.14159*t)),.44);
    n=normalize(normal+(.41*edge+.77*bladeTwist)*sweep);
   }else{
-   n=normalize(normal+.23*sweep*edge*sin(tangle-3.3*t));
+   n=normalize(normal+sweep*edge*(.11*(gene.x-.5)-lift*.25+agitation*.14*sin(tangle-lag)));
   }
   let margin=(.91+.09*sin(19.*t+3.2*gene.z))*(1.+.13*sin(t*41.+gene.x*7.)*abs(edge));
   point+=sweep*(edge*width*margin)+normal*(edge*edge*width*.22);
@@ -9343,14 +9372,22 @@ void main(){
   float slab=smoothstep(.18,.76,sill+.19*(rock-.42));
   float gullies=(1.-smoothstep(.08,.53,sill))*(.23+.77*smoothstep(.22,.75,detail));
   float m=field*shelfWet*edge*(1.-coastMix);
-  float raised=slab*(2.1+4.23*chutes+1.02*smoothstep(.41,.66,rock))-gullies*(.55+.82*chutes);
+  // Two winding reef gutters lead toward the deeper sound. They
+  // leave broad sandy beds and narrowed throats at outcrops.
+  float west=w+24.5-.18*z+3.9*sin(z*.071+.4)+2.1*sin(z*.137);
+  float east=w-31.3+.223*z-4.7*sin(z*.056+.7);
+  float width=1.48+.94*detail+.55*sin(z*.045+.9);
+  float forkWest=(1.-smoothstep(width,width+2.9,abs(west)))*smoothstep(3.,24.,z)*(1.-smoothstep(99.,128.,z));
+  float forkEast=(1.-smoothstep(width*.75,width+1.9,abs(east)))*smoothstep(13.,33.,z)*(1.-smoothstep(82.,111.,z));
+  float reefGutter=max(forkWest,forkEast*.83);
+  float raised=slab*(2.1+4.23*chutes+1.02*smoothstep(.41,.66,rock))-gullies*(.55+.82*chutes)-reefGutter*(.76+1.59*slab);
   float bulk=h+raised*m;
   float beds=(bulk+p.x*.055+p.y*.038+1.76*(strata-.48))/2.83;
   float face=fract(beds);
   float fold=(smoothstep(.13,.83,face)-face)*2.83;
-  float ledge=smoothstep(.35,.79,slab)*(.35+.65*chutes);
+  float ledge=smoothstep(.35,.79,slab)*(.35+.65*chutes)*(1.-.85*reefGutter);
   if(m>.001&&h< -1.24)h=min(-1.24,bulk+.77*fold*m*ledge);
-  float exposure=slab+.16*(detail-.47)+.11*smoothstep(.22,.65,face)*ledge;
+  float exposure=slab-.57*reefGutter+.16*(detail-.47)+.11*smoothstep(.22,.65,face)*ledge;
   rock=mix(rock,mix(.181,.881,smoothstep(.16,.78,exposure)),m*.83);
   color=vec4(h,rock,detail,rise);
 }
