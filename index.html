@@ -743,7 +743,17 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
     let leak=exp(-sigma*(16.*near+24.*middle+19.*column));
     let direction=sm(.78,.975,mu)*min(1.,.28+.18*phaseHG(mu,.63));
     let locality=exp(-t*.0015);
-    lit+=solarColor*skin*leaving*leak*direction*wet*locality*.49;
+    // Shift some of the narrow rim into a broader shoulder only
+    // where a partially transmitting cloud column can carry it.
+    let tau=sigma*(10.*rho+18.*near+30.*middle+23.*column);
+    let mid=sm(.15,.61,tau)*(1.-sm(.98,2.30,tau));
+    let facing=sm(.014,.17,rho-(.70*near+.30*middle));
+    let innerSkin=sm(.10,.23,rho)*(1.-sm(.34,.61,rho));
+    let wideDirection=sm(.77,.94,mu)*min(.89,.31+.18*phaseHG(mu,.44));
+    let secondLeak=exp(-sigma*(23.*near+28.*middle+25.*column));
+    let rim=skin*leaving*leak*direction*(1.-.58*mid);
+    let shoulder=innerSkin*facing*secondLeak*wideDirection*mid*1.15;
+    lit+=solarColor*(rim+shoulder)*wet*locality*.49;
    }
    let alpha=1.-exp(-step*sigma*rho);`)}var Zr,ti=Q(()=>{"use strict";Zr=`
 fn windNoise(p:vec3f)->f32{
