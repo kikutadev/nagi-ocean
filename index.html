@@ -962,8 +962,23 @@ fn skyRadiance(d:vec3f,bank:vec4f)->vec4f{
 struct WeatherBank{activeCell:vec4f,wind:vec4f,previousCell:vec4f,previousWind:vec4f,shift:vec4f,sea:vec4f,cloudFront:vec4f,cloudRight:vec4f,cloudUp:vec4f}
 @group(0) @binding(61) var<uniform> wx:WeatherBank;
 @group(0) @binding(30) var skyMap:texture_2d_array<f32>;
-// The same formation height for the air column and individual drops.
-fn rainCeiling()->f32{return wx.wind.w-19.;}
+// The rising side and descending pockets of a storm share one
+// spatial height for condensation, suspended drops and distant rain.
+fn foldedWave(radians:f32)->f32{
+ let phase=abs(fract(radians*.1591549431+.25)*2.-1.);
+ return 1.-2.*smoothstep(0.,1.,phase);
+}
+fn cloudBaseAt(xz:vec2f)->f32{
+ if(wx.wind.z<=.13){return wx.wind.w;}
+ let d=xz-wx.activeCell.xy;
+ let along=dot(d,wx.wind.xy);
+ let across=dot(d,vec2f(-wx.wind.y,wx.wind.x));
+ let storm=smoothstep(.13,.61,wx.wind.z)*(1.-smoothstep(130.,345.,length(d)));
+ let folds=.62*foldedWave(across*.028+.64*foldedWave(along*.018))+.38*foldedWave(dot(d,vec2f(.017,-.024))+.91);
+ return wx.wind.w+22.*storm*folds;
+}
+fn rainCeiling(xz:vec2f)->f32{return cloudBaseAt(xz)-19.;}
+fn rainRoof()->f32{return wx.wind.w-19.+22.*smoothstep(.13,.61,wx.wind.z);}
 fn rainfall(xz:vec2f,cell:vec4f,wind:vec4f)->f32{
  if(wind.z<=0.){return 0.;}
  let r=xz-cell.xy;
@@ -1105,7 +1120,9 @@ fn stormRoll(v:vec3f)->vec3f{
 }
 fn bankLimits(layer:u32)->vec2f{
  let base=wx.wind.w;
- return array(vec2f(base-56.,base+34.),vec2f(base-37.,base+219.),vec2f(base+204.,base+269.),vec2f(base-78.,base-38.))[layer];
+ let variation=22.*sm(.13,.61,wx.wind.z);
+ return array(vec2f(base-56.-variation,base+34.+variation),vec2f(base-37.-variation,base+219.+variation),
+  vec2f(base+204.,base+269.),vec2f(base-78.-variation,base-38.+variation))[layer];
 }
 fn bankSegment(o:vec3f,d:vec3f,bounds:vec2f)->vec2f{
  let dy=select(-1.,1.,d.y>=0.)*max(abs(d.y),.000018);
@@ -1140,7 +1157,7 @@ fn condensate(p:vec3f,footprint:f32)->vec3f{
  let tile=textureSampleLevel(cloudNoise,cloudSampler,q+warp,log2(1.+4.4*(1.-footprint)));
  return vec3f(mix(tile.x,tile.y,footprint),mix(.5,tile.z,footprint),mix(.5,tile.w,sm(.43,.86,footprint)));
 }
-fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
+fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32,cloudBase:f32)->f32{
  let altitude=(point.y-range.x)/(range.y-range.x);
  if(altitude<=0.||altitude>=1.){return 0.;}
  let drift=wx.shift.xy;
@@ -1174,7 +1191,8 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
    thermal=sm(.42,.69,.60*predictor+.40*parcel);
   }
   let lifted=(.52*thermal-.14)*(1.-.35*rain);
-  let z=select((point.y-wx.wind.w+43.)/51.-lifted,altitude,layer==3u);
+  let relative=point.y-cloudBase;
+  let z=select((relative+43.)/51.-lifted,(relative+78.)/40.,layer==3u);
   let base=.20+.51*(roll.y-.50);
   let lid=.65+.28*(parcel-.50)+.32*(roll.x-.50)+select(.15*thermal,0.,layer==3u);
   let thickness=sm(base-.09,base+.14,z)*(1.-sm(lid-.15,lid+.11,z));
@@ -1188,7 +1206,7 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
   let soft=sm(.394,.637,roll.x+.133*(parcel-.50)+.12*(roll.z-.50)-detail*.21*(1.-veil)*roll.y);
   return thickness*veil*soft*rain*select(.97,1.39,layer==3u)*exposure;
  }
- let neutral=(point.y-wx.wind.w+3.)/192.;
+ let neutral=(point.y-cloudBase+3.)/192.;
  let q=p+drift+wind*(neutral*neutral*57.);
  let humid=humidity(q,detail);
  // Local pressure and rain loading bend the condensation surface.
@@ -1236,20 +1254,21 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
 fn cloudDensity(p:vec3f,detail:f32)->vec2f{
  let high=bankLimits(2u);
  var ice=0.;
- if(p.y>=high.x){ice=.61*moisture(p,2u,high,detail);}
+ if(p.y>=high.x){ice=.61*moisture(p,2u,high,detail,wx.wind.w);}
  let main=bankLimits(1u);
  if(p.y>=main.y){return vec2f(ice,0.);}
+ let cloudBase=cloudBaseAt(p.xz);
  var liquid=0.;
- if(p.y>=main.x&&p.y<main.y&&wx.shift.w>.003){liquid+=moisture(p,1u,main,detail);}
+ if(p.y>=main.x&&p.y<main.y&&wx.shift.w>.003){liquid+=moisture(p,1u,main,detail,cloudBase);}
  if(wx.wind.z>.125){
   let shelf=bankLimits(0u);
-  if(p.y>=shelf.x&&p.y<shelf.y){liquid+=1.37*moisture(p,0u,shelf,detail);}
+  if(p.y>=shelf.x&&p.y<shelf.y){liquid+=1.37*moisture(p,0u,shelf,detail,cloudBase);}
  }
  if(activeSquall&&wx.wind.z>.23){
   let scud=bankLimits(3u);
-  if(p.y>=scud.x&&p.y<scud.y){liquid+=.92*moisture(p,3u,scud,detail);}
+  if(p.y>=scud.x&&p.y<scud.y){liquid+=.92*moisture(p,3u,scud,detail,cloudBase);}
  }
- let h=clamp((p.y-wx.wind.w+3.)/192.,0.,1.);
+ let h=clamp((p.y-cloudBase+3.)/192.,0.,1.);
  return vec2f(liquid+ice,h*liquid);
 }
 ${Uc}
@@ -1543,7 +1562,7 @@ fn makeSun(@builtin(global_invocation_id) p:vec3u){
    let h=mix(limits.x,limits.y,(f32(n)+.5)*.2);
    let at=vec3f(receiver.x,h,receiver.y)+vec3f(ray.x,0.,ray.z)*h;
    let sigma=.049*array(1.37,1.,.61)[l];
-   depth+=moisture(at,l,limits,.55)*sigma*(limits.y-limits.x)*.2/max(.18,f.sun.y);
+   depth+=moisture(at,l,limits,.55,cloudBaseAt(at.xz))*sigma*(limits.y-limits.x)*.2/max(.18,f.sun.y);
   }
  }
  textureStore(skyOut,vec2i(p.xy),0,vec4f(exp(-depth),depth,0.,1.));
@@ -5096,7 +5115,7 @@ fn integrate(@builtin(global_invocation_id) id:vec3u){
  let seed=i*9u+u32(local.state.y*1000.)*313u;
  let r=vec3f(rnd(seed),rnd(seed+1u),rnd(seed+2u));
  if(i>=7168u){
-  let ceiling=rainCeiling();
+  let ceiling=rainCeiling(local.origin.xz);
   let altitude=local.origin.y;
   let low=max(.60,altitude-9.);
   let high=min(ceiling-.2,altitude+12.);
@@ -5107,8 +5126,11 @@ fn integrate(@builtin(global_invocation_id) id:vec3u){
   if(strength<.025||f32(i-7168u)>strength*1024.||altitude< -1.||high<=low){
    particles[i]=Drop(vec4f(0),vec4f(0));return;
   }
-  if(age<=0.||distance(p.xz,local.origin.xz)>14.||p.y>ceiling||p.y<low-4.){
-   p=vec3f(local.origin.x+22.*(r.x-.5),mix(low,high,r.y),local.origin.z+22.*(r.z-.5));
+  if(age<=0.||distance(p.xz,local.origin.xz)>14.||p.y>rainCeiling(p.xz)||p.y<low-4.){
+   let xz=local.origin.xz+22.*(r.xz-.5);
+   let top=min(high,rainCeiling(xz)-.2);
+   if(top<=low){particles[i]=Drop(vec4f(0),vec4f(0));return;}
+   p=vec3f(xz.x,mix(low,top,r.y),xz.y);
    v=vec3f(1.65,-10.8,-1.48);kind=4.;age=1.9;
   }
  }else if(i<3072u){
@@ -5575,7 +5597,7 @@ fn crossingRain(c:vec3f,o:vec3f,d:vec3f,limit:f32)->vec3f{
  if(det<=0.){return c;}
  let roots=(vec2f(-p)+vec2f(-1.,1.)*sqrt(det))/vv;
  var start=max(0.,roots.x);var leave=min(limit,roots.y);
- let altitude=rainCeiling();
+ let altitude=rainRoof();
  if(d.y>.0001){leave=min(leave,(altitude-o.y)/d.y);}
  else if(d.y<-.0001){start=max(start,(altitude-o.y)/d.y);}
  else if(o.y>altitude){return c;}
@@ -5585,7 +5607,9 @@ fn crossingRain(c:vec3f,o:vec3f,d:vec3f,limit:f32)->vec3f{
  for(var k=0;k<4;k++){
   let t=start+(f32(k)+.5)*span*.25;
   let density=1.-sm(.485,1.145,length(r+v*t));
-  let sky=1.-sm(altitude-16.,altitude,o.y+d.y*t);
+  let sample=o+d*t;
+  let ceiling=rainCeiling(sample.xz);
+  let sky=1.-sm(ceiling-20.,ceiling,sample.y);
   tauRain+=density*sky;
  }
  let opacity=1.-exp(-.00143*span*tauRain*wx.wind.z);
