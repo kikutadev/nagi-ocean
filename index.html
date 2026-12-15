@@ -1076,16 +1076,18 @@ fn lightInsideCloud(p:vec3f,medium:vec2f,detail:f32,light:CondensateLight)->vec3
  let darkFront=sm(.18,.67,wx.wind.z)*sm(.24,.86,.66*density+.34*shadow.w);
  let below=1.-.81*sm(.26,.94,height);
  let canopy=max(ambientRain,darkFront*.81)*below;
- let shade=1.-.78*canopy;
- // The forward boost belongs only where the solar path finds an
- // opening through a boundary. The interior should not turn into
- // an opaque white veil even when the pilot looks toward the sun.
- let tip=sm(.014,.31,density-shadow.x)*(1.-.65*sm(.46,1.06,density));
- let rim=light.edgePhase*tip*exp(-.79*tau-.72*localTau);
- let single=sunlight*light.frontPhase*shade;
- let diffuse=.29*deep*light.returnPhase*exp(-.40*tau-.83*localTau)*mix(1.,.37,canopy);
- let multiple=.084*enclosed*exp(-.21*tau-.65*localTau)*mix(1.,.35,canopy);
- let dome=light.dome*(.104+.72*skyView)*(.56+.29*height)*mix(.92,.59,canopy);
+ // Light reaches a gap through the wet bank without uniformly
+ // brightening its bulk. The dominant source flips only according
+ // to optical depth to the sun and the separate upper sky.
+ let shade=1.-.76*canopy*(1.-sunlight);
+ let tip=sm(.008,.25,density-shadow.x)*(1.-.91*sm(.38,.92,density));
+ let open=1.-sm(.23,.88,.55*shadow.y+.45*shadow.z);
+ let rim=light.edgePhase*tip*open*exp(-.70*tau-.57*localTau)*1.41;
+ let single=sunlight*(light.frontPhase+.014*height)*shade;
+ let diffuse=.263*deep*light.returnPhase*exp(-.49*tau-.90*localTau)*mix(1.,.30,canopy);
+ let multiple=.071*enclosed*exp(-.24*tau-.73*localTau)*mix(1.,.26,canopy);
+ let glaze=sm(.044,.91,skyView);
+ let dome=light.dome*(.073+.74*glaze)*(.56+.31*height)*mix(.94,.60,canopy);
  return light.irradiance*(single+diffuse+multiple+rim)+dome;
 }
 `});function Fc(){return Ei.replace("const activeSquall=false;","const activeSquall=true;")}var Ei,Lc=V(()=>{"use strict";Ec();Ei=`
@@ -1103,7 +1105,7 @@ fn stormRoll(v:vec3f)->vec3f{
 }
 fn bankLimits(layer:u32)->vec2f{
  let base=wx.wind.w;
- return array(vec2f(base-43.,base+8.),vec2f(base-37.,base+219.),vec2f(base+204.,base+269.),vec2f(base-78.,base-38.))[layer];
+ return array(vec2f(base-56.,base+34.),vec2f(base-37.,base+219.),vec2f(base+204.,base+269.),vec2f(base-78.,base-38.))[layer];
 }
 fn bankSegment(o:vec3f,d:vec3f,bounds:vec2f)->vec2f{
  let dy=select(-1.,1.,d.y>=0.)*max(abs(d.y),.000018);
@@ -1119,7 +1121,14 @@ fn humidity(p:vec2f,detail:f32)->vec3f{
  let scale=windNoise(vec3f(q*.0047,17.9));
  let knots=windNoise(vec3f(.0079*q.x-.0034*q.y,.0034*q.x+.0079*q.y,9.24));
  let gaps=windNoise(vec3f(q*.00196,5.27));
- let moist=mix(.48*gaps+.35*scale+.17*knots,.47*scale+.36*knots+.17*gaps,detail)+.18*(wx.shift.w-.43);
+ // Descending dry air outside a rain cell opens clear corridors.
+ // The distant skyline is not every thin patch stacked on one deck.
+ var exposure=0.;
+ if(wx.wind.z>.15){
+  let background=sm(179.,348.,distance(p-wx.shift.xy,wx.activeCell.xy))*sm(.15,.52,wx.wind.z);
+  exposure=background*(-.089+.137*sm(.40,.67,gaps));
+ }
+ let moist=mix(.48*gaps+.35*scale+.17*knots,.47*scale+.36*knots+.17*gaps,detail)+.18*(wx.shift.w-.43)+exposure;
  return vec3f(sm(.455,.662,moist),knots,scale);
 }
 fn condensate(p:vec3f,footprint:f32)->vec3f{
@@ -1168,14 +1177,22 @@ fn moisture(point:vec3f,layer:u32,range:vec2f,detail:f32)->f32{
  let drizzle=rainfall(sheared,wx.activeCell,wx.wind);
  let rain=sm(.18,.66,drizzle);
  if(layer==0u||layer==3u){
-  let z=altitude;
   if(rain<.006){return 0.;}
   let local=p+drift*select(.82,1.31,layer==3u);
   let parcel=windNoise(vec3f(local*.0096,35.6));
   let roll=condensate(vec3f(local.x,point.y*.92,local.y),detail);
   let veil=sm(.32,.68,.54*parcel+.46*roll.x);
+  // Uneven ascending fragments connect some low scud to the
+  // parent cloud. The broad low cloud cannot terminate at one lid.
+  var thermal=0.;
+  if(layer==0u){
+   let predictor=windNoise(vec3f(local*.0035,8.62));
+   thermal=sm(.42,.69,.60*predictor+.40*parcel);
+  }
+  let lifted=(.52*thermal-.14)*(1.-.35*rain);
+  let z=select((point.y-wx.wind.w+43.)/51.-lifted,altitude,layer==3u);
   let base=.20+.51*(roll.y-.50);
-  let lid=.65+.28*(parcel-.50)+.32*(roll.x-.50);
+  let lid=.65+.28*(parcel-.50)+.32*(roll.x-.50)+select(.15*thermal,0.,layer==3u);
   let thickness=sm(base-.09,base+.14,z)*(1.-sm(lid-.15,lid+.11,z));
   // Scud is a moving set of fragmented pockets on the exposed side
   // of a shower, not one sheet that whites out all the way to the sea.
@@ -1418,10 +1435,17 @@ fn cloudBefore(ray:vec3f,distance:f32,reference:f32)->f32{
  let fraction=sm(span.x,span.y,distance/5300.);
  return mix(fraction,reference,sm(.85,.98,edge));
 }
+// The cloud atlas contains broad forward scattering as well as
+// extinction. Do not convert the light leaving an opaque cloud back
+// into an unscattered pinprick, including on the reflected ray.
+fn solarCore(alpha:f32)->f32{
+ let clear=clamp(1.-alpha,0.,1.);
+ return clear*sm(.12,.47,clear);
+}
 fn cameraSky(d:vec3f)->vec3f{
  let sample=cameraSkyMap(d);
  let sun=1.-sm(.009*.88,.009*1.12,length(d-f.sun.xyz));
- return sample.rgb+solar()*sun*(1.-.94*f.params.z)*43.*(1.-sample.a);
+ return sample.rgb+solar()*sun*(1.-.94*f.params.z)*43.*solarCore(sample.a);
 }
 fn projectedSky(start:vec3f,ray:vec3f,altitude:f32)->vec2f{
  // A metre along the distant ray isn't a metre in angular texture
@@ -1456,7 +1480,7 @@ fn skyFilteredFrom(start:vec3f,d:vec3f,roughness:f32)->vec3f{
  let direct=1.-sm(disk*.88,disk*1.12,sqrt(a2));
  let spread=exp(-a2/v)*(disk*disk/v);
  let sun=mix(direct,spread,sm(.0,.012,roughness));
- return sample.rgb+solar()*sun*(1.-.94*f.params.z)*43.*(1.-sample.a);
+ return sample.rgb+solar()*sun*(1.-.94*f.params.z)*43.*solarCore(sample.a);
 }
 fn skyFiltered(d:vec3f,roughness:f32)->vec3f{return skyFilteredFrom(f.eye.xyz,d,roughness);}
 fn sky(d:vec3f)->vec3f{return skyFiltered(d,0.);}
